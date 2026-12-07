@@ -1,13 +1,6 @@
 # frozen_string_literal: true
 
 require 'json'
-begin
-  require_relative 'test_parser'
-  require_relative 'coverage_parser'
-rescue LoadError
-  # nokogiri not available (e.g. bare test environment); TestParser and
-  # CoverageParser will be unavailable at runtime.
-end
 require_relative 'xcode_parser'
 
 SUITE_TOTAL_KEYS = %i[count failures errors skipped time].freeze
@@ -102,6 +95,11 @@ def export_report_path(env_file_path, report_path)
 end
 
 if __FILE__ == $PROGRAM_NAME
+  # Loaded here (not at top level) so tests can require main.rb without
+  # nokogiri. At runtime a missing gem still fails fast with LoadError.
+  require_relative 'test_parser'
+  require_relative 'coverage_parser'
+
   output_path = env_has_key('AC_OUTPUT_DIR')
   env_file_path = env_has_key('AC_ENV_FILE_PATH')
   repo_path = ENV['AC_REPOSITORY_DIR']

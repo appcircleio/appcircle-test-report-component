@@ -145,11 +145,19 @@ ENV_KEYS = %w[
   AC_ENV_FILE_PATH
 ].freeze
 
+# Empty stand-in for the nokogiri gem so main.rb can be spawned in a bare
+# environment. The ENV tests never reach the parsers, so they never call it.
+NOKOGIRI_STUB_DIR = Dir.mktmpdir('nokogiri_stub')
+File.write(File.join(NOKOGIRI_STUB_DIR, 'nokogiri.rb'), "module Nokogiri; end\n")
+at_exit { FileUtils.rm_rf(NOKOGIRI_STUB_DIR) }
+
 # Run main.rb in a subprocess with given ENV hash.
 # Every AC_* key starts as nil so Open3.capture3 unsets it in the child,
 # isolating the tests from the ambient environment.
 def run_main(env = {})
-  clean_env = ENV_KEYS.to_h { |k| [k, nil] }.merge(env)
+  clean_env = ENV_KEYS.to_h { |k| [k, nil] }
+                      .merge('RUBYOPT' => "-I#{NOKOGIRI_STUB_DIR}")
+                      .merge(env)
   Open3.capture3(clean_env, "ruby #{MAIN_RB}")
 end
 
@@ -535,6 +543,15 @@ RSpec.describe 'ENV validation' do
         'coverage' => {},
         'test_suites' => { 'count' => 0, 'failures' => 0, 'errors' => 0, 'skipped' => 0, 'time' => 0, 'suites' => {} }
       )
+    end
+  end
+
+  context 'when the nokogiri gem cannot be loaded' do
+    it 'fails fast with LoadError before doing any work' do
+      _out, err, status = run_main(base_env.merge('RUBYOPT' => nil, 'GEM_PATH' => tmpdir, 'GEM_HOME' => tmpdir))
+      expect(status.exitstatus).not_to eq(0)
+      expect(err).to match(/cannot load such file -- nokogiri \(LoadError\)/)
+      expect(File.exist?(File.join(out_dir, 'test_results.json'))).to be(false)
     end
   end
 
