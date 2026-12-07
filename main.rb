@@ -1,74 +1,116 @@
 # frozen_string_literal: true
 
 require 'json'
-require_relative 'test_parser'
-require_relative 'coverage_parser'
 require_relative 'xcode_parser'
 
-repo_path = ENV['AC_REPOSITORY_DIR']
-platform = ENV['AC_PLATFORM_TYPE']
-output_path = ENV['AC_OUTPUT_DIR']
-test_path = ENV['AC_TEST_RESULT_PATH']
-coverage_path = ENV['AC_COVERAGE_RESULT_PATH']
+SUITE_TOTAL_KEYS = %i[count failures errors skipped time].freeze
 
+def blank?(value)
+  value.nil? || value.empty?
+end
 
-puts "Platform #{platform}"
-report = {}
+def env_has_key(key)
+  value = ENV[key]
+  blank?(value) ? abort("Missing #{key}.") : value
+end
 
-if platform == 'ObjectiveCSwift'
-  if test_path.nil? || test_path.empty?
+def build_xcode_report(test_path, repo_path, output_path)
+  if blank?(test_path)
     puts 'No test path given'
-  else
-    begin
-      parser = XcodeParser.new(test_path, repo_path, output_path)
-      report = parser.parse  
-    rescue StandardError
-      # It means User gave JUnit XML
-      test_parser = TestParser.new(test_path)
-      test_suites = test_parser.parse
-      report = { coverage: {}, test_suites: test_suites }
-    end
-
+    return {}
   end
-else
-  coverage_type = ENV['AC_JACOCO_COVERAGE_TYPE']
+
+  begin
+    parser = XcodeParser.new(test_path, repo_path, output_path)
+    parser.parse
+  rescue StandardError
+    # It means User gave JUnit XML
+    test_parser = TestParser.new(test_path)
+    test_suites = test_parser.parse
+    { coverage: {}, test_suites: test_suites }
+  end
+end
+
+def build_generic_report(test_path, coverage_path, coverage_type)
   test_suites = {}
   coverage = {}
-  if test_path.nil? || test_path.empty?
+  if blank?(test_path)
     puts 'No test path given'
   else
     test_parser = TestParser.new(test_path)
     test_suites = test_parser.parse
   end
-  if coverage_path.nil? || coverage_path.empty?
+  if blank?(coverage_path)
     puts 'No coverage path given'
   else
     coverage_parser = CoverageParser.new(coverage_path, coverage_type)
     coverage = coverage_parser.parse
   end
-  report = { coverage: coverage, test_suites: test_suites }
+  { coverage: coverage, test_suites: test_suites }
 end
 
-count = 0
-failures = 0
-errors = 0
-skipped = 0
-time = 0
-
-if report[:test_suites]&.count&.positive?
-  count = report[:test_suites].reduce(0) { |t, suite| t + suite[:count] }
-  failures = report[:test_suites].reduce(0) { |t, suite| t + suite[:failures] }
-  errors = report[:test_suites].reduce(0) { |t, suite| t + suite[:errors] }
-  skipped = report[:test_suites].reduce(0) { |t, suite| t + suite[:skipped] }
-  time = report[:test_suites].reduce(0) { |t, suite| t + suite[:time] }
-end
-final_report = { coverage: report[:coverage],
-                 test_suites: { count: count, failures: failures, errors: errors, skipped:skipped, time:time, suites: report[:test_suites] } }
-
-File.open("#{output_path}/test_results.json", 'w') do |f|
-  f.write(JSON.pretty_generate(final_report))
+def build_report(platform, test_path, coverage_path, coverage_type, repo_path, output_path)
+  if platform == 'ObjectiveCSwift'
+    build_xcode_report(test_path, repo_path, output_path)
+  else
+    build_generic_report(test_path, coverage_path, coverage_type)
+  end
 end
 
-File.open(ENV['AC_ENV_FILE_PATH'], 'a') do |f|
-  f.puts "AC_TEST_REPORT_JSON_PATH=#{output_path}/test_results.json"
+def suite_value(suite, key)
+  value = suite[key]
+  raise "Test suite #{suite[:name].inspect} is missing '#{key}'" if value.nil?
+
+  value
+end
+
+def summarize_test_suites(test_suites)
+  totals = SUITE_TOTAL_KEYS.to_h { |key| [key, 0] }
+  return totals unless test_suites&.count&.positive?
+
+  SUITE_TOTAL_KEYS.each do |key|
+    totals[key] = test_suites.reduce(0) { |t, suite| t + suite_value(suite, key) }
+  end
+  totals
+end
+
+def build_final_report(report)
+  totals = summarize_test_suites(report[:test_suites])
+  { coverage: report[:coverage],
+    test_suites: totals.merge(suites: report[:test_suites]) }
+end
+
+def write_report(final_report, output_path)
+  report_path = "#{output_path}/test_results.json"
+  File.open(report_path, 'w') do |f|
+    f.write(JSON.pretty_generate(final_report))
+  end
+  report_path
+end
+
+def export_report_path(env_file_path, report_path)
+  File.open(env_file_path, 'a') do |f|
+    f.puts "AC_TEST_REPORT_JSON_PATH=#{report_path}"
+  end
+end
+
+if __FILE__ == $PROGRAM_NAME
+  # Loaded here (not at top level) so tests can require main.rb without
+  # nokogiri. At runtime a missing gem still fails fast with LoadError.
+  require_relative 'test_parser'
+  require_relative 'coverage_parser'
+
+  output_path = env_has_key('AC_OUTPUT_DIR')
+  env_file_path = env_has_key('AC_ENV_FILE_PATH')
+  repo_path = ENV['AC_REPOSITORY_DIR']
+  platform = ENV['AC_PLATFORM_TYPE']
+  test_path = ENV['AC_TEST_RESULT_PATH']
+  coverage_path = ENV['AC_COVERAGE_RESULT_PATH']
+  coverage_type = ENV['AC_JACOCO_COVERAGE_TYPE']
+
+  puts "Platform #{platform}"
+  report = build_report(platform, test_path, coverage_path, coverage_type, repo_path, output_path)
+  final_report = build_final_report(report)
+  report_path = write_report(final_report, output_path)
+  export_report_path(env_file_path, report_path)
 end

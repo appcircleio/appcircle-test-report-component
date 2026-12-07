@@ -35,3 +35,13 @@ This component can be tested with following command
 ```
 rspec --format documentation
 ```
+
+## Running tests
+
+Unit tests for `main.rb` require the [RSpec](https://rspec.info) gem and the Ruby standard library (Coverage, Open3). No Gemfile or Bundler needed.
+
+```bash
+ruby test/test_main.rb
+```
+
+A coverage report is printed at the end of each run.
